@@ -1,10 +1,31 @@
+
 import { useState, useEffect } from "react";
 import "./App.css";
 
 function getSavedData(key, defaultValue) {
-  const saved = localStorage.getItem(key);
+  try {
+    // If this page was opened from a shared link, load that call sheet first.
+    const params = new URLSearchParams(window.location.hash.slice(1));
+    const sharedText = params.get("share");
 
-  return saved ? JSON.parse(saved) : defaultValue;
+    if (sharedText) {
+      const sharedData = JSON.parse(sharedText);
+
+      if (
+        sharedData &&
+        typeof sharedData === "object" &&
+        Object.prototype.hasOwnProperty.call(sharedData, key)
+      ) {
+        return sharedData[key];
+      }
+    }
+
+    const saved = localStorage.getItem(key);
+    return saved ? JSON.parse(saved) : defaultValue;
+  } catch (error) {
+    console.error("Could not load saved call sheet data:", error);
+    return defaultValue;
+  }
 }
 
 function App() {
@@ -13,12 +34,16 @@ function App() {
       date: "",
       location: "",
       callTime: "",
-    }),
+    })
   );
 
-  const [scenes, setScenes] = useState(() => getSavedData("scenes", []));
+  const [scenes, setScenes] = useState(() =>
+    getSavedData("scenes", [])
+  );
 
-  const [cast, setCast] = useState(() => getSavedData("cast", []));
+  const [cast, setCast] = useState(() =>
+    getSavedData("cast", [])
+  );
 
   const [scene, setScene] = useState({
     number: "",
@@ -35,7 +60,11 @@ function App() {
   const [activeTab, setActiveTab] = useState("details");
   const [message, setMessage] = useState("");
 
-  // Save shoot details
+  // AI-style plain-text scene import state
+  const [sceneText, setSceneText] = useState("");
+  const [importedScenes, setImportedScenes] = useState([]);
+
+  // Save shoot information
   useEffect(() => {
     localStorage.setItem("shoot", JSON.stringify(shoot));
   }, [shoot]);
@@ -58,7 +87,7 @@ function App() {
     });
   };
 
-  // Add scene
+  // Add a single scene
   const addScene = (e) => {
     e.preventDefault();
 
@@ -71,7 +100,10 @@ function App() {
       return;
     }
 
-    setScenes((prevScenes) => [...prevScenes, { ...scene, id: Date.now() }]);
+    setScenes((prevScenes) => [
+      ...prevScenes,
+      { ...scene, id: Date.now() },
+    ]);
 
     setScene({
       number: "",
@@ -82,7 +114,121 @@ function App() {
     setMessage("Scene added successfully!");
   };
 
-  // Add cast
+  // Parse scenes from pasted plain text
+  const parseSceneText = () => {
+    const lines = sceneText
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+
+    if (lines.length === 0) {
+      setImportedScenes([]);
+      setMessage("Please paste a scene list first.");
+      return;
+    }
+
+    const parsedScenes = [];
+    const invalidLines = [];
+
+    lines.forEach((line) => {
+      const match = line.match(
+        /^Scene\s+(\S+)\s*[-–:]\s*(.*?)\s*[-–]\s*(\d{1,2}:\d{2})$/i
+      );
+
+      if (!match) {
+        invalidLines.push(line);
+        return;
+      }
+
+      const [, number, description, time] = match;
+      const [hours, minutes] = time.split(":").map(Number);
+
+      if (
+        description.trim() === "" ||
+        hours < 0 ||
+        hours > 23 ||
+        minutes < 0 ||
+        minutes > 59
+      ) {
+        invalidLines.push(line);
+        return;
+      }
+
+      parsedScenes.push({
+        number,
+        description: description.trim(),
+        time: `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`,
+      });
+    });
+
+    if (invalidLines.length > 0) {
+      setImportedScenes([]);
+      setMessage(
+        `${invalidLines.length} line(s) could not be read. Use the format: Scene 1 - Description - 09:00`
+      );
+      return;
+    }
+
+    setImportedScenes(parsedScenes);
+    setMessage(`${parsedScenes.length} scenes ready to import.`);
+  };
+
+  // Import parsed scenes into the schedule
+  const importScenes = () => {
+    if (importedScenes.length === 0) {
+      setMessage("Please preview some scenes before importing.");
+      return;
+    }
+
+    const newScenes = importedScenes.map((item, index) => ({
+      ...item,
+      id: Date.now() + index,
+    }));
+
+    setScenes((prevScenes) => [...prevScenes, ...newScenes]);
+
+    setImportedScenes([]);
+    setSceneText("");
+    setMessage(`${newScenes.length} scenes imported successfully!`);
+  };
+
+  // Create and share a link containing the current call sheet data
+  const shareCallSheet = async () => {
+    const shareData = { shoot, scenes, cast };
+    const shareUrl =
+      `${window.location.origin}${window.location.pathname}${window.location.search}` +
+      `#share=${encodeURIComponent(JSON.stringify(shareData))}`;
+
+    try {
+      // Use the phone's native share menu when it is available.
+      if (navigator.share) {
+        await navigator.share({
+          title: "Call Sheet",
+          text: "Here is the call sheet.",
+          url: shareUrl,
+        });
+        setMessage("Share link ready to send.");
+        return;
+      }
+
+      // Otherwise copy the link to the clipboard.
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+        setMessage("Share link copied successfully!");
+        return;
+      }
+
+      // Last fallback for browsers without clipboard support.
+      window.prompt("Copy your call sheet link:", shareUrl);
+    } catch (error) {
+      if (error.name !== "AbortError") {
+        console.error("Sharing failed:", error);
+        window.prompt("Copy your call sheet link:", shareUrl);
+      }
+    }
+  };
+
+  // Add cast member
   const addCast = (e) => {
     e.preventDefault();
 
@@ -95,7 +241,10 @@ function App() {
       return;
     }
 
-    setCast((prevCast) => [...prevCast, { ...actor, id: Date.now() }]);
+    setCast((prevCast) => [
+      ...prevCast,
+      { ...actor, id: Date.now() },
+    ]);
 
     setActor({
       name: "",
@@ -106,18 +255,19 @@ function App() {
     setMessage("Cast member added successfully!");
   };
 
-  // Sort scenes by time
-  const sortedScenes = [...scenes].sort((a, b) => a.time.localeCompare(b.time));
+  // Sort scenes by shooting time
+  const sortedScenes = [...scenes].sort((a, b) =>
+    a.time.localeCompare(b.time)
+  );
 
   // Sort cast by call time
   const sortedCast = [...cast].sort((a, b) =>
-    a.callTime.localeCompare(b.callTime),
+    a.callTime.localeCompare(b.callTime)
   );
 
   return (
     <div className="app">
       {/* Sidebar */}
-
       <aside className="sidebar">
         <h2>
           FRAME<span>.</span>
@@ -177,19 +327,17 @@ function App() {
       </aside>
 
       {/* Main Content */}
-
       <main className="main">
         <header>
           <div>
             <p className="eyebrow">PRODUCTION WORKSPACE</p>
-            <h1>Call Sheet Generator</h1>
+            <h1>SETLINE</h1>
           </div>
 
           <span className="status">● Draft</span>
         </header>
 
         {/* Shoot Details */}
-
         {activeTab === "details" && (
           <section className="panel">
             <h2>Shoot Information</h2>
@@ -242,7 +390,6 @@ function App() {
         )}
 
         {/* Scene Schedule */}
-
         {activeTab === "scenes" && (
           <section className="panel">
             <h2>Scene Schedule</h2>
@@ -251,6 +398,66 @@ function App() {
               Add scenes and their scheduled shooting times.
             </p>
 
+            {/* Plain-text scene import */}
+            <details className="import-box">
+              <summary>Import Scenes from Text</summary>
+
+              <p className="subtitle">
+                Paste one scene per line using this format:
+              </p>
+
+              <p className="subtitle">
+                Scene 1 - Hero enters the house - 09:00
+              </p>
+
+              <label>
+                Paste scene list
+                <textarea
+                  rows="5"
+                  placeholder={
+                    "Scene 1 - Hero enters the house - 09:00\nScene 2 - Hero meets the villain - 10:30\nScene 3 - Final fight - 14:00"
+                  }
+                  value={sceneText}
+                  onChange={(e) => {
+                    setSceneText(e.target.value);
+                    setImportedScenes([]);
+                  }}
+                />
+              </label>
+
+              <button
+                type="button"
+                onClick={parseSceneText}
+              >
+                Preview Scenes
+              </button>
+
+              {importedScenes.length > 0 && (
+                <div className="list">
+                  <h3>Import Preview</h3>
+
+                  {importedScenes.map((item, index) => (
+                    <div className="list-item" key={index}>
+                      <div>
+                        <strong>Scene {item.number}</strong>
+                        <p>{item.description}</p>
+                        <small>{item.time}</small>
+                      </div>
+                    </div>
+                  ))}
+
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={importScenes}
+                  >
+                    Import All Scenes
+                  </button>
+                </div>
+              )}
+            </details>
+
+            {/* Manual scene form */}
             <form onSubmit={addScene} className="form-grid">
               <label>
                 Scene Number
@@ -301,16 +508,14 @@ function App() {
               </button>
             </form>
 
-            {message && <p className="subtitle">{message}</p>}
+            {message && <p className="subtitle" role="status">{message}</p>}
 
             <div className="list">
               {sortedScenes.map((item) => (
                 <div className="list-item" key={item.id}>
                   <div>
                     <strong>Scene {item.number}</strong>
-
                     <p>{item.description}</p>
-
                     <small>{item.time}</small>
                   </div>
 
@@ -319,7 +524,9 @@ function App() {
                     className="remove"
                     onClick={() =>
                       setScenes((prevScenes) =>
-                        prevScenes.filter((scene) => scene.id !== item.id),
+                        prevScenes.filter(
+                          (scene) => scene.id !== item.id
+                        )
                       )
                     }
                   >
@@ -336,7 +543,6 @@ function App() {
         )}
 
         {/* Cast Management */}
-
         {activeTab === "cast" && (
           <section className="panel">
             <h2>Cast Management</h2>
@@ -395,16 +601,14 @@ function App() {
               </button>
             </form>
 
-            {message && <p className="subtitle">{message}</p>}
+            {message && <p className="subtitle" role="status">{message}</p>}
 
             <div className="list">
               {sortedCast.map((item) => (
                 <div className="list-item" key={item.id}>
                   <div>
                     <strong>{item.name}</strong>
-
                     <p>{item.character}</p>
-
                     <small>Call: {item.callTime}</small>
                   </div>
 
@@ -413,7 +617,9 @@ function App() {
                     className="remove"
                     onClick={() =>
                       setCast((prevCast) =>
-                        prevCast.filter((actor) => actor.id !== item.id),
+                        prevCast.filter(
+                          (actor) => actor.id !== item.id
+                        )
                       )
                     }
                   >
@@ -430,21 +636,35 @@ function App() {
         )}
 
         {/* Call Sheet Preview */}
-
         {activeTab === "preview" && (
-         <section className="panel preview">
+          <section className="panel preview">
+            <div className="preview-header">
+              <h2>DAILY CALL SHEET</h2>
 
-  <div className="preview-header">
-    <h2>DAILY CALL SHEET</h2>
+              <div className="preview-actions">
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={shareCallSheet}
+                >
+                  Share Call Sheet
+                </button>
 
-    <button
-      type="button"
-      className="primary print-button"
-      onClick={() => window.print()}
-    >
-      Print / Save PDF
-    </button>
-  </div>
+                <button
+                  type="button"
+                  className="primary print-button"
+                  onClick={() => window.print()}
+                >
+                  Print / Save PDF
+                </button>
+              </div>
+            </div>
+
+            {message && (
+              <p className="subtitle" role="status">
+                {message}
+              </p>
+            )}
 
             <h1>FILM PRODUCTION</h1>
 
@@ -470,7 +690,6 @@ function App() {
               sortedScenes.map((item) => (
                 <div className="preview-row" key={item.id}>
                   <strong>{item.time}</strong>
-
                   <span>
                     Scene {item.number} — {item.description}
                   </span>
@@ -486,7 +705,6 @@ function App() {
               sortedCast.map((item) => (
                 <div className="preview-row" key={item.id}>
                   <strong>{item.callTime}</strong>
-
                   <span>
                     {item.name} — {item.character}
                   </span>
